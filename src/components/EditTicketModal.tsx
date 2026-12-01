@@ -138,9 +138,22 @@ export function EditTicketModal({ ticket, onClose }: { ticket: TicketWithItems; 
                       : '';
 
   // What the save will do to stock, in plain words (the server is authoritative).
+  // 0030: the ledger date of a ticket is its DELIVERY date — the created date
+  // only decides the month when the ticket has no delivery date at all.
   const consequences: string[] = [];
-  if (oldDay !== newDay) {
-    consequences.push(`All stock movements of ${ticket.id} move from ${oldDay || '—'} to ${newDay || '—'} (borrow returns keep their day).`);
+  const dateEdits = fieldChanges.filter((f) => f === 'created_at' || f === 'delivery_date');
+  if (dateEdits.length > 0) {
+    if (oldDay !== newDay) {
+      consequences.push(
+        `All stock movements of ${ticket.id} move from ${oldDay || '—'} to ${newDay || '—'} `
+        + `(${details.delivery_date ? 'the delivery date' : 'the created date, because this ticket has no delivery date'}; borrow returns keep their day).`,
+      );
+    } else if (details.delivery_date) {
+      consequences.push(
+        `The created date does not move stock: the movements of ${ticket.id} stay on the delivery date `
+        + `${details.delivery_date}. To move them to another month, change the Delivery date.`,
+      );
+    }
   }
   if (newStatus !== ticket.status) {
     if (OFF.includes(newStatus) && !OFF.includes(ticket.status)) consequences.push('The ticket\'s stock movements are cancelled and the items go back to stock.');
@@ -279,6 +292,17 @@ export function EditTicketModal({ ticket, onClose }: { ticket: TicketWithItems; 
               {dateInput('delivery_date')}
               {dateInput('actual_delivery_date')}
               {dateInput('return_date')}
+              <div className="sm:col-span-2 lg:col-span-4 -mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+                <span className="font-semibold text-slate-700">Counts in the Month End Report:</span>{' '}
+                {newDay
+                  ? <>this ticket&apos;s stock movements are dated <b className="tabular-nums text-slate-800">{newDay}</b> — the <b>{newDay.slice(0, 7)}</b> report, because it has {details.delivery_date ? 'a delivery date' : 'no delivery date, so the created date is used'}.</>
+                  : <>this ticket has no delivery or created date, so its movements are dated today.</>}
+                {details.delivery_date && fieldChanges.includes('created_at') && (
+                  <span className="mt-1 block font-semibold text-amber-700">
+                    Editing only the created date will not change that — change the Delivery date instead.
+                  </span>
+                )}
+              </div>
               <div>
                 <label className={label} htmlFor="edit-requester">Requester</label>
                 <select

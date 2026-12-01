@@ -61,7 +61,13 @@ const csRowsOf = (ticketId: string) =>
       || (r.ticketId === 'OPENING' && /Ticket: (\S+)/.exec(String(r.comment || ''))?.[1] === ticketId),
   );
 
-/** redate_ticket_ledger: every movement follows the ticket's ledger date. */
+/**
+ * redate_ticket_ledger (0028): every movement follows the ticket's ledger date.
+ * The reported-month lock is NOT applied here — the 0028 trigger lets an Admin /
+ * the dashboard re-date a ticket of a past month, and 0027 posts the corrections
+ * it may not make as Edit rows dated today. 0030 removed the old bug where this
+ * ran after the guard had already moved a row into the open month.
+ */
 export function demoRedateTicket(ticketId: string): void {
   const t = demoDB.tickets.find((x) => x.id === ticketId);
   if (!t) return;
@@ -320,7 +326,9 @@ export function demoAdminEditTicket(
     if ('status' in set) {
       t.lastActionAt = nowIso; t.lastActionBy = actor; t.lastActionStatus = 'Edited'; t.lastActionComment = note;
     }
-    if (ledgerDay(t) !== prevDay) demoRedateTicket(t.id);
+    // 0030: the ledger always follows the ticket — not only when the date text
+    // changed (an older ticket may already sit on the wrong day).
+    demoRedateTicket(t.id);
 
     // (2) items
     const parts: string[] = [];

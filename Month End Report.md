@@ -42,6 +42,8 @@ Since there is no saved snapshot, the system uses the **Current Stock** as the a
 *   **Calculation**: Sums the quantities of all transactions explicitly marked as `deduction` that fall strictly between the `startDate` and `endDate` (inclusive).
 *   **What it includes**: Dispatched tickets, items consumed, or items transferred out.
 *   **Which month a ticket counts in**: the ticket's **delivery date** — not the day it was created, approved or finalized. The booking (accrual) counts as Stock Out from the moment the ticket is submitted, also while it is still pending. A ticket rejected or recalled while its delivery month is still open simply disappears; one cancelled after its month was reported is handled as in §6.
+*   **The ticket row is the single source of truth.** Every movement of a ticket is dated `coalesce(delivery_date, the ticket's Vientiane created day)` — computed **from the ticket row itself** at the moment the row is written (migration 0030), never from the server's `current_date`. A ticket submitted on 1 Dec for delivery on 30 Nov books its Stock Out on **30 Nov** and therefore counts in the November report. Correcting the *created* date never moves stock; the delivery date decides the month. Only a ticket with **no delivery date at all** falls back to its created day.
+*   **An edit re-aligns the ledger.** If a ticket's rows ever sit on a day the ticket does not point at, any Admin edit now re-dates them to the ticket, and `select * from public.check_ticket_ledger_drift();` lists every such ticket with `select public.realign_all_ticket_ledger(true);` repairing them (audited).
 
 ### D. Closing Balance
 **Definition**: The exact stock quantity at the very end of the selected period.
@@ -84,7 +86,9 @@ Every month **before the current month** (Asia/Vientiane) counts as already repo
 | Approved qty changed at review | booking updated | booking kept; difference posted **today** |
 | Ticket rejected / recalled | booking dropped (never shows) | booking stays in its month; a `Cancel Return` dated **today** gives the stock back (Stock In) |
 
-The only thing that can still change a past month is an **Admin ticket edit of a ticket delivered in the previous month** (e.g. in December, editing a November ticket corrects November). Every other correction lands in the **current** month. Emergency maintenance in the SQL Editor can bypass the lock inside one transaction with `set local app.ledger_unlock = 'on';`.
+The only thing that can still change a past month is an **Admin ticket edit (or dashboard edit) of a ticket whose delivery date is in a past month** (e.g. in December, editing a November ticket keeps its movements in November). Every other correction lands in the **current** month. Emergency maintenance in the SQL Editor can bypass the lock inside one transaction with `set local app.ledger_unlock = 'on';`.
+
+**The realign is deliberate, not automatic** (migration 0030). `create_ticket` dates every booking from the ticket row itself, and `realign_ticket_ledger(ticket)` re-dates a ticket's existing rows to `coalesce(delivery_date, created day)`. The realign runs automatically on an Admin edit (inside the save, so the ledger and the ticket can never disagree) and from `realign_all_ticket_ledger(true)` for the historical repair. The reported-month lock of 0027 still governs new corrections made through ordinary roles, but a realign is correcting a mis-dated row, so it puts the movement back where the ticket says it belongs - and Opening(M) = Closing(M-1) keeps holding because both sides move together.
 
 ## 5. Examples & Scenarios
 

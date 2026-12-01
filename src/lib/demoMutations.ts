@@ -67,6 +67,9 @@ export function demoCreateTicket(p: {
   // except for legacy pending tickets created before booking-at-creation.
   const hasBooking = (ticketId: string, skuId: string) =>
     demoDB.transactions.some((tx) => tx.ticketId === ticketId && tx.skuId === skuId && tx.type === 'deduction' && tx.status === 'Booked');
+  // 0026 / 0030: the ledger day of the booking = the ticket's own ledger date —
+  // coalesce(delivery date, Vientiane created day). At submission the created
+  // day IS today, so this is the same value the ticket row will carry.
   const ledgerDay = ledgerInsertDate(String(p.deliveryDate || '').slice(0, 10) || todayStr(), {});
   const need = new Map<string, number>();
   for (const i of items) need.set(i.skuId, (need.get(i.skuId) || 0) + i.qtyRequested);
@@ -117,6 +120,10 @@ export function demoCreateTicket(p: {
   }
 
   // ── BOOK the requested qty right away (accrual) ────────────────
+  // 0030: the ledger day comes from the TICKET that was just stored, never from
+  // the server clock — coalesce(delivery date, Vientiane created day).
+  const storedTicket = demoDB.tickets.find((t) => t.id === id)!;
+  const bookedDay = ledgerInsertDate(ticketLedgerDate(storedTicket), {});
   for (const i of items) {
     const sku = demoDB.skus.find((s) => s.id === i.skuId);
     if (!sku) continue;
@@ -124,7 +131,7 @@ export function demoCreateTicket(p: {
     demoDB.transactions.unshift({
       id: nextLedgerId(),
       ticketId: id, skuId: i.skuId, skuName: i.skuName, qty: i.qtyRequested, type: 'deduction',
-      date: ledgerDay, actionAt: new Date().toISOString(), actionBy: p.createdByName,
+      date: bookedDay, actionAt: new Date().toISOString(), actionBy: p.createdByName,
       status: 'Booked', comment: 'Stock booked on ticket submission',
     });
   }

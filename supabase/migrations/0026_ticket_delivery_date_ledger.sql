@@ -4,9 +4,14 @@
 -- Month End Report rule (agreed with the business):
 --   A ticket's stock movement belongs to the month of the ticket's requested
 --   delivery date — not the day the ticket was created, reviewed, approved,
---   finalized or edited. `tickets.delivery_date` is set on creation and never
---   changes afterwards, so a month looked at today shows the same numbers when
---   it is looked at again in the future.
+--   finalized or edited.
+--
+--   NOTE (0030): the line below used to say "delivery_date is set on creation
+--   and never changes afterwards". Since 0028 an Admin (and the Supabase
+--   dashboard) may correct the delivery date, and the movements follow it —
+--   that is still the same rule, just with a date that can be corrected. Only a
+--   ticket WITHOUT a delivery date falls back to its created day, which is why
+--   correcting the created date alone never moves stock (see 0030).
 --
 --   ledger date = coalesce(tickets.delivery_date, ticket created day)
 --

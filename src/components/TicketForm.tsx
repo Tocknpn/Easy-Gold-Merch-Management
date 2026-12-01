@@ -252,6 +252,9 @@ export function TicketForm({
       skuId: s.id, skuName: s.name, qtyRequested: qtyOf(s.id), unit: s.unit || 'pcs',
     }));
     if (items.length === 0) { toast('Add at least one item to your cart', 'error'); return; }
+    // 0030: the delivery date decides which month the stock movement belongs to,
+    // so it is required — a blank field used to fall back to "today" silently.
+    if (!delivery) { toast('Delivery date is required — it decides which month the stock counts in', 'error'); return; }
     if (isBorrow && !returnDate) { toast('Return date is required for borrows', 'error'); return; }
     setBusy(true);
     try {

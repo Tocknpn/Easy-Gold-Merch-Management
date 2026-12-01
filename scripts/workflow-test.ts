@@ -1268,6 +1268,146 @@ console.log('\n── 18) Admin full ticket edit — any field, any status, any 
     && ticketOf(tZ).createdByName === 'Someone Else' && ticketOf(tZ).actualDeliveryDate === today);
 }
 
+// ── 18b) 0030: the ledger date of a ticket IS its delivery date ─────────
+// Reported: a ticket created on the 1st for delivery on the LAST day of the
+// previous month booked its Stock Out correctly in the previous month; the Admin
+// then corrected the CREATED date and expected the movement to follow. Two rules
+// are locked down here:
+//   * editing the created date of a ticket that HAS a delivery date must not
+//     move stock (the delivery date decides the month);
+//   * a movement of a reported month is never dragged into the open month (and
+//     an open-month movement never into a reported one) — 0027 posts the
+//     correction as an Edit row dated today instead.
+console.log('\n── 18b) Ledger date = delivery date (0030: created-date edit + month lock)');
+{
+  const ym = (offset: number) => {
+    const d = new Date(new Date().getFullYear(), new Date().getMonth() + offset, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+  const cm = ym(0), pm = ym(-1);
+  const today = todayStr();
+  const rowOf = (m: string, id: string) => getMonthEndRows({
+    month: m, scope: 'mkt', skus: demoDB.skus, transactions: demoDB.transactions,
+    csSkus: [], csTransactions: [], tickets: demoTicketsWithItems(), includeEmpty: true,
+  }).find((r) => r.sku.id === id);
+  const ticketOf = (id: string) => demoTicketsWithItems().find((t) => t.id === id)!;
+  const live = (id: string, skuId: string) => demoDB.transactions.filter(
+    (tx) => tx.ticketId === id && tx.skuId === skuId && !/cancel/i.test(String(tx.status)));
+  const edit = (id: string, fields: Record<string, { from: string | null; to: string | null }>) =>
+    demoAdminEditTicket(id, fields as any, null, 'admin correction test', true, adm.fullName, adm.role);
+  const bornOn = (name: string, opening: number, day: string) => {
+    const id = addSku({ name, category: 'MKT', openingBalance: opening });
+    (demoDB.skus.find((s) => s.id === id) as any).createdAt = day;
+    (demoDB.transactions.find((tx) => tx.ticketId === 'OPENING' && tx.skuId === id) as any).date = day;
+    return id;
+  };
+
+  // (a) THE REPORTED BUG: a ticket SENT FOR DELIVERY on the LAST DAY OF LAST
+  //     MONTH while that month was still open must book on the delivery date,
+  //     never on the submission day. (Production: a 2026-11-30 ticket carried
+  //     2026-12-01 rows.) Replay the submission in an OPEN delivery month, then
+  //     check the row and the report.
+  const fan = bornOn('WF 0030 Fan', 100, `${pm}-01`);
+  const lastDayPrev = monthBounds(pm).to;
+  const tFan = demoCreateTicket({
+    createdBy: staff.email, createdByName: staff.fullName, department: 'MKT', type: 'request',
+    deliveryDate: today,           // open month — 0027 would move a past date to today
+    items: [{ skuId: fan, skuName: 'WF 0030 Fan', qtyRequested: 10, unit: 'pcs' }],
+  });
+  check('(a) booking row carries the ticket ledger date (today, open month)',
+    live(tFan, fan).length === 1 && live(tFan, fan)[0].date === todayStr());
+  check(`(a) ${cm} Stock Out 10 on the booking day`, rowOf(cm, fan)?.stockOutQty === 10);
+  check(`(a) ${pm} Stock Out 0`, rowOf(pm, fan)?.stockOutQty === 0);
+
+  // (a2) a ticket with NO delivery date falls back to its created day (= today)
+  const noDlv = bornOn('WF 0030 NoDelivery', 100, `${pm}-01`);
+  const tNoDlv = demoCreateTicket({
+    createdBy: staff.email, createdByName: staff.fullName, department: 'MKT', type: 'request',
+    deliveryDate: null,
+    items: [{ skuId: noDlv, skuName: 'WF 0030 NoDelivery', qtyRequested: 4, unit: 'pcs' }],
+  });
+  check('(a2) no delivery date → dated on the created day (today)',
+    live(tNoDlv, noDlv).every((tx) => tx.date === todayStr()));
+
+  // (a3) THE FIX ITSELF: an older ticket whose rows sit on the wrong day. Any
+  //      Admin edit now RE-ALIGNS them to the ticket, not only a date change.
+  const drift = bornOn('WF 0030 Drift', 100, `${pm}-01`);
+  const tDrift = demoCreateTicket({
+    createdBy: staff.email, createdByName: staff.fullName, department: 'MKT', type: 'request',
+    deliveryDate: lastDayPrev,
+    items: [{ skuId: drift, skuName: 'WF 0030 Drift', qtyRequested: 6, unit: 'pcs' }],
+  });
+  // simulate the production damage: ticket says 30 Nov, rows say 1 Dec
+  for (const tx of demoDB.transactions) if (tx.ticketId === tDrift) tx.date = todayStr();
+  check(`(a3) damaged: rows sit in ${cm}`, rowOf(cm, drift)?.stockOutQty === 6 && rowOf(pm, drift)?.stockOutQty === 0);
+  edit(tDrift, { remark: { from: ticketOf(tDrift).remark || null, to: 're-aligned by admin edit' } });
+  check('(a3) an Admin edit re-aligns the rows to the delivery date',
+    live(tDrift, drift).every((tx) => tx.date === lastDayPrev));
+  check(`(a3) the Stock Out moves back to ${pm}`, rowOf(pm, drift)?.stockOutQty === 6
+    && rowOf(cm, drift)?.stockOutQty === 0);
+  check('(a3) chain holds after the re-align', rowOf(cm, drift)?.openingQty === rowOf(pm, drift)?.closingQty);
+
+  // (a4) correcting the CREATED date never moves stock — the delivery date rules
+  const createdFrom = vientianeDay(ticketOf(tFan).createdAt);
+  if (createdFrom === `${cm}-01`) {
+    console.log('  (skip) (a4) needs a created day other than the 1st');
+  } else {
+    const res = edit(tFan, { created_at: { from: createdFrom, to: `${cm}-01` } });
+    check('(a4) created-date edit saved', res.ok === true);
+    check('(a4) created date saved', vientianeDay(ticketOf(tFan).createdAt) === `${cm}-01`);
+    check('(a4) movements stay on the delivery date, not the created date',
+      live(tFan, fan).every((tx) => tx.date === todayStr())
+      && rowOf(cm, fan)?.stockOutQty === 10);
+  }
+
+  // (b) the delivery date IS what moves the month
+  edit(tFan, { delivery_date: { from: todayStr(), to: `${cm}-05` } });
+  check(`(b) delivery-date edit moves the movement to ${cm}-05`,
+    live(tFan, fan).every((tx) => tx.date === `${cm}-05`) && rowOf(cm, fan)?.stockOutQty === 10);
+  // back, so the closing chain of this SKU is the plain one again
+  edit(tFan, { delivery_date: { from: `${cm}-05`, to: todayStr() } });
+  check('(b) moved back: chain holds (Opening(M) = Closing(M−1))',
+    live(tFan, fan).every((tx) => tx.date === todayStr())
+    && rowOf(cm, fan)?.openingQty === rowOf(pm, fan)?.closingQty);
+
+  // (c) a movement born in the OPEN month is never dragged into a reported one
+  //     by a date change (0030: redate_ticket_ledger stays inside its zone)
+  const led = bornOn('WF 0030 Ledger', 50, `${pm}-01`);
+  const tLed = demoCreateTicket({
+    createdBy: staff.email, createdByName: staff.fullName, department: 'MKT', type: 'request',
+    deliveryDate: `${cm}-10`, items: [{ skuId: led, skuName: 'WF 0030 Ledger', qtyRequested: 5, unit: 'pcs' }],
+  });
+  // The ticket moves back to the last day of last month: its (open-month) stock
+  // rows follow it — which is the supported 0028 correction and the reason the
+  // Month End dialog warns before saving.
+  const back = edit(tLed, { delivery_date: { from: `${cm}-10`, to: `${pm}-10` } });
+  check(`(c) move into a reported month → reported_month warning on save`,
+    (back.warnings || []).some((w) => w.kind === 'reported_month'));
+  check(`(c) the movement follows the delivery date (${pm}-10)`, live(tLed, led).every((tx) => tx.date === `${pm}-10`));
+  check(`(c) ${pm} Stock Out 5, ${cm} Stock Out 0`,
+    rowOf(pm, led)?.stockOutQty === 5 && rowOf(cm, led)?.stockOutQty === 0);
+
+  // (d) the reported bug, end to end: a row born in the open month whose
+  //     delivery date is in a reported month. Editing the CREATED date must not
+  //     move it, and neither may the guard/trigger pair shuttle it around.
+  const born = bornOn('WF 0030 Born', 20, `${cm}-01`);
+  const tBorn = demoCreateTicket({
+    createdBy: staff.email, createdByName: staff.fullName, department: 'MKT', type: 'request',
+    deliveryDate: today, items: [{ skuId: born, skuName: 'WF 0030 Born', qtyRequested: 3, unit: 'pcs' }],
+  });
+  const bornDay = live(tBorn, born)[0]?.date;
+  const createdBorn = vientianeDay(ticketOf(tBorn).createdAt);
+  if (createdBorn === `${cm}-01`) {
+    console.log('  (skip) (d) needs a created day other than the 1st');
+  } else {
+    const resBorn = edit(tBorn, { created_at: { from: createdBorn, to: `${cm}-01` } });
+    check('(d) created-date edit saved', resBorn.ok === true);
+    check('(d) created-date edit leaves the row on its original ledger day',
+      live(tBorn, born).every((tx) => tx.date === bornDay));
+    check(`(d) the reported month is untouched: ${pm} Stock Out 0`, rowOf(pm, born)?.stockOutQty === 0);
+  }
+}
+
 // ── 19) One cut-off for every report (Month End = Stock Remain = Balance) ──
 // Stock Remain and Stock Balance used to print TODAY's live stock while the
 // Month End Closing rolled the ledger back to the month end, so a movement made
