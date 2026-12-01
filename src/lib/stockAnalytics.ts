@@ -129,3 +129,30 @@ export function stockRemainAsOf(args: {
     bySku,
   };
 }
+
+export type InventoryStatus = 'critical' | 'below_threshold' | 'watch' | 'healthy';
+export interface AttentionRow { skuId: string; skuName: string; unit: string; onHand: number; threshold: number; avgDailyIssue: number; daysCover: number | null; value: number | null; status: InventoryStatus }
+export interface TrendRow { date: string; value: number; qty: number }
+
+const inclusiveDays = (from: string, to: string) => Math.max(1, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 86400000) + 1);
+
+/** Threshold 0 deliberately means not configured, rather than a low-stock alert. */
+export function inventoryAttention(args: { skus: AnySku[]; transactions: StockTransaction[]; tickets: Ticket[]; from: string; to: string }): AttentionRow[] {
+  const reportable = reportableTransactions(args.transactions, args.tickets); const issued = new Map<string, number>();
+  for (const tx of reportable) { const out = flowOf(tx).out; if (out && inRange(tx.date, args.from, args.to)) { const key = tx.skuId || tx.skuName || ''; issued.set(key, (issued.get(key) || 0) + out); } }
+  const days = inclusiveDays(args.from, args.to);
+  return args.skus.map((sku) => {
+    const onHand = closingQtyAsOf(sku, reportable, args.to); const totalOut = issued.get(sku.id) || issued.get(sku.name) || 0; const avgDailyIssue = totalOut / days; const threshold = Number(sku.lowStockThreshold || 0);
+    const status: InventoryStatus = onHand <= 0 ? 'critical' : threshold > 0 && onHand <= threshold ? 'below_threshold' : avgDailyIssue > 0 && onHand / avgDailyIssue <= 14 ? 'watch' : 'healthy'; const cpu = Number(sku.costPerUnit || 0);
+    return { skuId: sku.id, skuName: sku.name, unit: sku.unit, onHand, threshold, avgDailyIssue, daysCover: avgDailyIssue > 0 ? onHand / avgDailyIssue : null, value: cpu > 0 ? onHand * cpu : null, status };
+  }).sort((a, b) => {
+    const rank: Record<InventoryStatus, number> = { critical: 0, below_threshold: 1, watch: 2, healthy: 3 };
+    return rank[a.status] - rank[b.status] || (a.daysCover ?? Infinity) - (b.daysCover ?? Infinity);
+  });
+}
+
+export function stockOutTrend(args: { skus: AnySku[]; transactions: StockTransaction[]; tickets: Ticket[]; from: string; to: string }): TrendRow[] {
+  const rows = new Map<string, TrendRow>();
+  for (const tx of reportableTransactions(args.transactions, args.tickets)) { const out = flowOf(tx).out; if (!out || !inRange(tx.date, args.from, args.to)) continue; const date = tx.date!; const r = rows.get(date) || { date, value: 0, qty: 0 }; r.qty += out; r.value += out * cpuOf(args.skus, tx.skuId, tx.skuName); rows.set(date, r); }
+  return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
